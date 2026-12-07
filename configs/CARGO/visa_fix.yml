@@ -1,0 +1,10 @@
+_BASE_: visa.yml
+
+# ViSA + DLFM fixes; turn single flags off on the command line for ablations
+MODEL:
+  BACKBONE:
+    USE_VIEW_GCN: True
+    GCN_GRAD: True
+    PER_QUERY_TOPK: True
+
+OUTPUT_DIR: logs/CARGO/ViSA_fix

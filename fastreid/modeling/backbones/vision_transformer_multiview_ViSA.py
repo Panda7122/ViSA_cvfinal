@@ -601,7 +601,7 @@ class GraphConvolution(nn.Module):
 
         return self.act(output[:, :, 0, :])
 
-    def forward_query(self, query, nbr):
+    def forward_query(self, query, nbr, grad=False):
         """
         Mathematically identical to
             forward(cat([query.unsqueeze(2), nbr.unsqueeze(1).repeat(1, P, 1, 1)], 2),
@@ -615,27 +615,42 @@ class GraphConvolution(nn.Module):
         with d_j = A_j0 + sum_k clip(cos(n_j, n_k), 0) + 1.
         In the original code the node-feature tensor (feat_sp / feat_vp) is built inside
         `torch.no_grad()`, so the GCN only trains W and does NOT back-propagate into the queries or
-        the patch tokens. query / nbr are detached here to keep exactly that behaviour.
+        the patch tokens.
 
-        query: [B, P, D]   nbr: [B, K, D]   ->   [B, P, D]
+        query: [B, P, D]   nbr: [B, K, D] (shared by all queries) or [B, P, K, D] (per query)
+        -> [B, P, D]
+        grad=False keeps the released behaviour (no gradient into query / nbr). grad=True lets the
+        node features receive gradients; edge weights stay detached as in cal_edge_emb.
         """
-        query = query.detach()
-        nbr = nbr.detach()
+        if not grad:
+            query = query.detach()
+            nbr = nbr.detach()
+        per_query = nbr.dim() == 4
         with torch.no_grad():
             with torch.autocast(device_type=query.device.type, enabled=False):
                 qn = F.normalize(query.detach().float(), dim=-1)            # [B,P,D]
-                nn_ = F.normalize(nbr.detach().float(), dim=-1)             # [B,K,D]
-                s_qn = torch.bmm(qn, nn_.transpose(1, 2)).clamp_(min=0)     # [B,P,K]
+                nn_ = F.normalize(nbr.detach().float(), dim=-1)             # [B,K,D] / [B,P,K,D]
                 a_qq = (qn * qn).sum(-1).clamp_(min=0) + 1                  # [B,P]
-                r_n = torch.bmm(nn_, nn_.transpose(1, 2)).clamp_(min=0).sum(-1) + 1  # [B,K]
+                if per_query:
+                    s_qn = torch.einsum('bpd,bpkd->bpk', qn, nn_).clamp_(min=0)               # [B,P,K]
+                    r_n = torch.einsum('bpkd,bpjd->bpkj', nn_, nn_).clamp_(min=0).sum(-1) + 1  # [B,P,K]
+                    d_n = s_qn + r_n
+                else:
+                    s_qn = torch.bmm(qn, nn_.transpose(1, 2)).clamp_(min=0)     # [B,P,K]
+                    r_n = torch.bmm(nn_, nn_.transpose(1, 2)).clamp_(min=0).sum(-1) + 1  # [B,K]
+                    d_n = s_qn + r_n.unsqueeze(1)                               # [B,P,K]
                 d_q = a_qq + s_qn.sum(-1)                                   # [B,P]
-                d_n = s_qn + r_n.unsqueeze(1)                               # [B,P,K]
                 c_q = (a_qq / d_q).unsqueeze(-1)                            # [B,P,1]
                 c_n = s_qn * d_q.rsqrt().unsqueeze(-1) * d_n.rsqrt()        # [B,P,K]
 
         q_w = torch.matmul(query, self.gcn_weights)                         # [B,P,D]
-        n_w = torch.matmul(nbr, self.gcn_weights)                           # [B,K,D]
-        output = c_q.to(q_w.dtype) * q_w + torch.matmul(c_n.to(n_w.dtype), n_w)
+        if per_query:
+            # sum_k c_k (n_k W) == (sum_k c_k n_k) W: weight first, so no [B,P,K,D] product is kept
+            nbr_term = torch.matmul(torch.einsum('bpk,bpkd->bpd', c_n.to(nbr.dtype), nbr), self.gcn_weights)
+        else:
+            n_w = torch.matmul(nbr, self.gcn_weights)                       # [B,K,D]
+            nbr_term = torch.matmul(c_n.to(n_w.dtype), n_w)
+        output = c_q.to(q_w.dtype) * q_w + nbr_term
         return self.act(output)
 
 
@@ -694,6 +709,9 @@ class Vision_Transformer_ViSA(nn.Module):
         self.num_experts_per_type = cfg.MODEL.BACKBONE.EXPERTS
         self.top_k = cfg.MODEL.BACKBONE.TOP_K
         self.gtop_k = cfg.MODEL.BACKBONE.GRAPH_TOP_K
+        self.use_view_gcn = cfg.MODEL.BACKBONE.USE_VIEW_GCN
+        self.gcn_grad = cfg.MODEL.BACKBONE.GCN_GRAD
+        self.per_query_topk = cfg.MODEL.BACKBONE.PER_QUERY_TOPK
         self.share_experts = nn.ModuleList([
             MoEBlock(num_heads, self.in_planes, self.prompt_len) for _ in range(self.num_experts_per_type)
         ])
@@ -771,27 +789,38 @@ class Vision_Transformer_ViSA(nn.Module):
             moe_output[ground_mask] = ground_output
 
         local_feat_norm = F.normalize(local_feat, dim=-1)  # [B, N_local, D]
-        inv_feat_norm = F.normalize(inv_features, dim=-1)  # [B, 1, D]
-        view_feat_norm = F.normalize(view_features, dim=-1)  # [B, 1, D]
-        sim_share = torch.matmul(inv_feat_norm, local_feat_norm.transpose(1, 2)).squeeze(1)
-        sim_view = torch.matmul(view_feat_norm, local_feat_norm.transpose(1, 2)).squeeze(1)
         k = self.gtop_k
-        topk_share = sim_share.topk(k, dim=-1).indices  # [B, k]
-        topk_view = sim_view.topk(k, dim=-1).indices  # [B, k]
+        if self.per_query_topk:
+            # paper Eq. 8: every expert query selects its own top-k patches
+            def gather_per_query(queries):
+                sim = torch.matmul(F.normalize(queries, dim=-1), local_feat_norm.transpose(1, 2))  # [B, P, N]
+                idx = sim.topk(k, dim=-1).indices  # [B, P, k]
+                src = local_feat.unsqueeze(1).expand(-1, queries.size(1), -1, -1)  # [B, P, N, D] (view)
+                return torch.gather(src, 2, idx.unsqueeze(-1).expand(-1, -1, -1, local_feat.size(-1)))  # [B, P, k, D]
+            node_cluster_local_share = gather_per_query(share_output)
+            node_cluster_local_view = gather_per_query(moe_output)
+        else:
+            inv_feat_norm = F.normalize(inv_features, dim=-1)  # [B, 1, D]
+            view_feat_norm = F.normalize(view_features, dim=-1)  # [B, 1, D]
+            sim_share = torch.matmul(inv_feat_norm, local_feat_norm.transpose(1, 2)).squeeze(1)
+            sim_view = torch.matmul(view_feat_norm, local_feat_norm.transpose(1, 2)).squeeze(1)
+            topk_share = sim_share.topk(k, dim=-1).indices  # [B, k]
+            topk_view = sim_view.topk(k, dim=-1).indices  # [B, k]
 
-        # neighbours are shared by all prompt tokens of a sample -> keep them as [B, k, D]
-        # (the original repeated them to [B, prompt_len, k, D] and built a (k+1)x(k+1) graph per
-        # prompt, although only the query row of the graph is ever used; see forward_query)
-        node_cluster_local_share = torch.gather(
-            local_feat, 1, topk_share.unsqueeze(-1).expand(-1, -1, local_feat.size(-1))
-        )  # [B, k, D]
-        node_cluster_local_view = torch.gather(
-            local_feat, 1, topk_view.unsqueeze(-1).expand(-1, -1, local_feat.size(-1))
-        )  # [B, k, D]
+            # neighbours are shared by all prompt tokens of a sample -> keep them as [B, k, D]
+            # (the original repeated them to [B, prompt_len, k, D] and built a (k+1)x(k+1) graph per
+            # prompt, although only the query row of the graph is ever used; see forward_query)
+            node_cluster_local_share = torch.gather(
+                local_feat, 1, topk_share.unsqueeze(-1).expand(-1, -1, local_feat.size(-1))
+            )  # [B, k, D]
+            node_cluster_local_view = torch.gather(
+                local_feat, 1, topk_view.unsqueeze(-1).expand(-1, -1, local_feat.size(-1))
+            )  # [B, k, D]
 
-        # NOTE: the released code uses share_gcn for both branches (view_gcn is unused); kept as-is
-        graph_o_share = self.norm_share(self.share_gcn.forward_query(share_output, node_cluster_local_share)) + share_output
-        graph_o_view = self.norm_view(self.share_gcn.forward_query(moe_output, node_cluster_local_view)) + moe_output
+        # the released code uses share_gcn for both branches (view_gcn unused); USE_VIEW_GCN fixes it
+        view_gcn = self.view_gcn if self.use_view_gcn else self.share_gcn
+        graph_o_share = self.norm_share(self.share_gcn.forward_query(share_output, node_cluster_local_share, self.gcn_grad)) + share_output
+        graph_o_view = self.norm_view(view_gcn.forward_query(moe_output, node_cluster_local_view, self.gcn_grad)) + moe_output
 
         graph_o = torch.cat([self.out_token.unsqueeze(dim=0).repeat(B, 1, 1), graph_o_share, graph_o_view], dim=1)
 

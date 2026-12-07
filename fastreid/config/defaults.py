@@ -72,6 +72,10 @@ _C.MODEL.BACKBONE.PROMPT_NAIVE_PROMPT = False
 _C.MODEL.BACKBONE.EXPERTS = 8
 _C.MODEL.BACKBONE.TOP_K = 2
 _C.MODEL.BACKBONE.GRAPH_TOP_K = 64
+# DLFM fixes (all False = released ViSA behaviour)
+_C.MODEL.BACKBONE.USE_VIEW_GCN = False    # view branch uses its own view_gcn instead of share_gcn
+_C.MODEL.BACKBONE.GCN_GRAD = False        # let gradients flow from the GCN into queries / patch tokens
+_C.MODEL.BACKBONE.PER_QUERY_TOPK = False  # each expert query picks its own top-k patches (paper Eq. 8)
 
 
 # ---------------------------------------------------------------------------- #
@@ -355,3 +359,6 @@ _C.OUTPUT_DIR = "logs/"
 # for about 10k iterations. It usually hurts total time, but can benefit for certain models.
 # If input images have the same or similar sizes, benchmark is often helpful.
 _C.CUDNN_BENCHMARK = False
+
+# Global random seed (0 = the value the released code hard-coded)
+_C.SEED = 0
