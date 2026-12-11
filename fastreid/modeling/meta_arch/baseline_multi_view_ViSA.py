@@ -35,7 +35,8 @@ class Baseline_multiview_ViSA(nn.Module):
             pixel_mean,
             pixel_std,
             use_visa=True,
-            loss_kwargs=None
+            loss_kwargs=None,
+            feat_fusion='concat'
     ):
         """
         NOTE: this interface is experimental.
@@ -57,6 +58,7 @@ class Baseline_multiview_ViSA(nn.Module):
         self.loss_kwargs = loss_kwargs
 
         self.use_visa = use_visa
+        self.feat_fusion = feat_fusion
 
         self.register_buffer('pixel_mean', torch.Tensor(pixel_mean).view(1, -1, 1, 1), False)
         self.register_buffer('pixel_std', torch.Tensor(pixel_std).view(1, -1, 1, 1), False)
@@ -69,6 +71,7 @@ class Baseline_multiview_ViSA(nn.Module):
         cfg0 = cfg.clone()
         if cfg0.is_frozen(): cfg0.defrost()
         cfg0.MODEL.HEADS.NUM_CLASSES = 2
+        cfg0.MODEL.HEADS.VIEW_BN = False  # the view classifier keeps one BNNeck
         view_heads = build_heads(cfg0)
         cfg0 = cfg.clone()
 
@@ -82,10 +85,12 @@ class Baseline_multiview_ViSA(nn.Module):
             'pixel_mean': cfg.MODEL.PIXEL_MEAN,
             'pixel_std': cfg.MODEL.PIXEL_STD,
             'use_visa': cfg.MODEL.USE_VISA,
+            'feat_fusion': cfg.TEST.FEAT_FUSION,
             'loss_kwargs':
                 {
                     # loss name
                     'loss_names': cfg.MODEL.LOSSES.NAME,
+                    'balance_weight': cfg.MODEL.LOSSES.BALANCE_WEIGHT,
 
                     # loss hyperparameters
                     'ce': {
@@ -100,6 +105,7 @@ class Baseline_multiview_ViSA(nn.Module):
                         'margin': cfg.MODEL.LOSSES.TRI.MARGIN,
                         'norm_feat': cfg.MODEL.LOSSES.TRI.NORM_FEAT,
                         'hard_mining': cfg.MODEL.LOSSES.TRI.HARD_MINING,
+                        'cross_view': cfg.MODEL.LOSSES.TRI.CROSS_VIEW,
                         'scale': cfg.MODEL.LOSSES.TRI.SCALE
                     },
                     'circle': {
@@ -136,6 +142,7 @@ class Baseline_multiview_ViSA(nn.Module):
         global_feats, local_feats, view_feats, prompt, load_balance_loss_s = self.backbone(images, camids, view_id)
         
         features = global_feats - view_feats
+        hk = {'views': view_id} if getattr(self.heads, 'view_bn', False) else {}  # MODEL.HEADS.VIEW_BN
         # features = query_feats
         # features = global_feats
         if self.training:
@@ -151,20 +158,27 @@ class Baseline_multiview_ViSA(nn.Module):
             # throw an error. We just set all the targets to 0 to avoid this problem.
             if targets.sum() < 0: targets.zero_()
 
-            outputs = self.heads(features, targets)
-            outputs_global = self.heads(global_feats, targets)
+            outputs = self.heads(features, targets, **hk)
+            outputs_global = self.heads(global_feats, targets, **hk)
             
-            local_outputs = self.local_heads(local_feats, targets)
+            local_outputs = self.local_heads(local_feats, targets, **hk)
             view_outputs = self.view_heads(view_feats, targets_view)
 
             losses = self.losses(outputs, outputs_global, local_outputs, view_outputs, targets, targets_view)
-            losses['load_balance_loss'] = 0.0001 * load_balance_loss_s
+            losses['load_balance_loss'] = self.loss_kwargs['balance_weight'] * load_balance_loss_s
             return losses
         else:
-            outputs = self.heads(features)
-            local_outputs = self.local_heads(local_feats)
+            outputs = self.heads(features, **hk)
+            local_outputs = self.local_heads(local_feats, **hk)
             if self.use_visa:
-                outputs = torch.cat((outputs, local_outputs), dim=1)
+                if self.feat_fusion == 'concat':
+                    outputs = torch.cat((outputs, local_outputs), dim=1)
+                elif self.feat_fusion == 'norm_concat':  # give the global and local parts equal weight
+                    outputs = torch.cat((F.normalize(outputs, dim=1), F.normalize(local_outputs, dim=1)), dim=1)
+                elif self.feat_fusion == 'local':
+                    outputs = local_outputs
+                elif self.feat_fusion != 'global':
+                    raise ValueError(f"unknown TEST.FEAT_FUSION {self.feat_fusion}")
             return outputs
 
     def preprocess_image(self, batched_inputs):
@@ -242,12 +256,14 @@ class Baseline_multiview_ViSA(nn.Module):
 
         if 'TripletLoss' in loss_names:
             tri_kwargs = self.loss_kwargs.get('tri')
+            tri_views = view_labels if tri_kwargs.get('cross_view') else None
             loss_dict['loss_triplet_id'] = triplet_loss(
                 pred_features,
                 gt_labels,
                 tri_kwargs.get('margin'),
                 tri_kwargs.get('norm_feat'),
-                tri_kwargs.get('hard_mining')
+                tri_kwargs.get('hard_mining'),
+                views=tri_views
             ) * tri_kwargs.get('scale')
             if self.use_visa:
                 loss_dict['loss_triplet_local'] = triplet_loss(
@@ -255,7 +271,8 @@ class Baseline_multiview_ViSA(nn.Module):
                     gt_labels,
                     tri_kwargs.get('margin'),
                     tri_kwargs.get('norm_feat'),
-                    tri_kwargs.get('hard_mining')
+                    tri_kwargs.get('hard_mining'),
+                    views=tri_views
                 ) * tri_kwargs.get('scale')
 
         # calc oreg loss part

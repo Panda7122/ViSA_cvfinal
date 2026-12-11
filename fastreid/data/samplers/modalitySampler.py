@@ -50,6 +50,11 @@ class RandomIdentityModalitySampler(Sampler):
             self.length += num
 
     def __iter__(self):
+        # fastreid's trainer calls next() on one iterator forever, so repeat passes instead of stopping
+        while True:
+            yield from self._one_pass()
+
+    def _one_pass(self):
         avai_pids = copy.deepcopy(self.pids)
         batch_idxs_dict = defaultdict(list)
         batch_idxs_aerial_dict = defaultdict(list)

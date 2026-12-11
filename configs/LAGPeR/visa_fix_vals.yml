@@ -1,0 +1,12 @@
+_BASE_: visa_fix.yml
+
+# scene validation split: the LAGPeR test uses unseen cameras (14-22), so train on scenes 1-3 / 11-13
+# and validate on the held-out scenes 4-6 / 7-9 (fastreid/data/datasets/lagper.py)
+DATASETS:
+  NAMES: ("LAGPeR_TRS",)
+  TESTS: ("LAGPeR_VALS_A2G", "LAGPeR_VALS_G2A", "LAGPeR_VALS_G2AG")
+
+TEST:
+  EVAL_PERIOD: 120
+
+OUTPUT_DIR: logs/LAGPeR/ViSA_fix_vals

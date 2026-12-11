@@ -1,0 +1,8 @@
+_BASE_: visa.yml
+
+# base ViSA on the validation split; checks that val ranks base vs fix the same way the test set did
+DATASETS:
+  NAMES: ("CARGO_TRV",)
+  TESTS: ("CARGO_VAL", "CARGO_VAL_AG", "CARGO_VAL_DIS", "CARGO_VAL_AG_DIS")
+
+OUTPUT_DIR: logs/CARGO/ViSA_val

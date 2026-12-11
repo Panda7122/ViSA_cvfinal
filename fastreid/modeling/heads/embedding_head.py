@@ -41,7 +41,9 @@ class EmbeddingHead(nn.Module):
             scale,
             margin,
             with_bnneck,
-            norm_type
+            norm_type,
+            eval_feat='after',
+            view_bn=False
     ):
         """
         NOTE: this interface is experimental.
@@ -66,6 +68,7 @@ class EmbeddingHead(nn.Module):
         self.pool_layer = getattr(pooling, pool_type)()
 
         self.neck_feat = neck_feat
+        self.eval_feat = eval_feat
 
         neck = []
         if embedding_dim > 0:
@@ -76,6 +79,10 @@ class EmbeddingHead(nn.Module):
             neck.append(get_norm(norm_type, feat_dim, bias_freeze=True))
 
         self.bottleneck = nn.Sequential(*neck)
+        self.view_bn = view_bn
+        if view_bn:
+            assert with_bnneck and embedding_dim <= 0, "MODEL.HEADS.VIEW_BN needs a plain BNNeck"
+            self.bottleneck_ground = get_norm(norm_type, feat_dim, bias_freeze=True)
 
         # Classification head
         assert hasattr(any_softmax, cls_type), "Expected cls types are {}, " \
@@ -87,6 +94,7 @@ class EmbeddingHead(nn.Module):
 
     def reset_parameters(self) -> None:
         self.bottleneck.apply(weights_init_kaiming)
+        if self.view_bn: self.bottleneck_ground.apply(weights_init_kaiming)
         nn.init.normal_(self.weight, std=0.01)
 
     @classmethod
@@ -113,20 +121,34 @@ class EmbeddingHead(nn.Module):
             'scale': scale,
             'margin': margin,
             'with_bnneck': with_bnneck,
-            'norm_type': norm_type
+            'norm_type': norm_type,
+            'eval_feat': cfg.TEST.EVAL_FEAT,
+            'view_bn': cfg.MODEL.HEADS.VIEW_BN
         }
 
-    def forward(self, features, targets=None):
+    def _view_bnneck(self, x, views):
+        # views follow the backbone's view_id: 0 = aerial (shared bottleneck), 1 = ground (bottleneck_ground)
+        # shortcut: a training sub-batch of exactly one image would make BN raise; with 64x4 batches this does not happen
+        out = None
+        for bn, mask in ((self.bottleneck, views == 0), (self.bottleneck_ground, views == 1)):
+            idx = mask.nonzero(as_tuple=True)[0]
+            if idx.numel() == 0: continue
+            y = bn(x[idx])
+            if out is None: out = y.new_empty(x.shape)
+            out[idx] = y.to(out.dtype)
+        return out
+
+    def forward(self, features, targets=None, views=None):
         """
         See :class:`ReIDHeads.forward`.
         """
         pool_feat = self.pool_layer(features)
-        neck_feat = self.bottleneck(pool_feat)
+        neck_feat = self._view_bnneck(pool_feat, views) if (self.view_bn and views is not None) else self.bottleneck(pool_feat)
         neck_feat = neck_feat[..., 0, 0]
 
         # Evaluation
         # fmt: off
-        if not self.training: return neck_feat
+        if not self.training: return neck_feat if self.eval_feat == 'after' else pool_feat[..., 0, 0]
         # fmt: on
 
         # Training
