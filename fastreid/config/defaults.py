@@ -72,6 +72,13 @@ _C.MODEL.BACKBONE.PROMPT_NAIVE_PROMPT = False
 _C.MODEL.BACKBONE.EXPERTS = 8
 _C.MODEL.BACKBONE.TOP_K = 2
 _C.MODEL.BACKBONE.GRAPH_TOP_K = 64
+# DLFM variants (defaults reproduce the released code)
+# use the dedicated view_gcn for the view-specific branch (paper: one GCN per branch)
+_C.MODEL.BACKBONE.SEPARATE_VIEW_GCN = False
+# select top-k neighbours per expert token Q (paper Eq. 8) instead of per CLS/view token
+_C.MODEL.BACKBONE.GCN_PER_QUERY_TOPK = False
+# let gradients of the GCN flow into the expert tokens and patch tokens
+_C.MODEL.BACKBONE.GCN_GRAD = False
 
 
 # ---------------------------------------------------------------------------- #
@@ -116,6 +123,8 @@ _C.MODEL.LOSSES.CE.SCALE = 1.0
 _C.MODEL.LOSSES.CE.VIEW_ID = False
 _C.MODEL.LOSSES.CE.VIEW_OREG = False
 _C.MODEL.LOSSES.CE.VIEW_LAMBDA = 1.0
+# weight of the MoE load-balance loss (released code: 1e-4, paper Fig. 8 best: 1e-3)
+_C.MODEL.LOSSES.LB_LAMBDA = 0.0001
 
 
 # Focal Loss options
@@ -333,6 +342,8 @@ _C.TEST.AQE = CN({"ENABLED": False})
 _C.TEST.AQE.ALPHA = 3.0
 _C.TEST.AQE.QE_TIME = 1
 _C.TEST.AQE.QE_K = 5
+# expand only with gallery neighbours (original QE); default False = fastreid behaviour (query+gallery pool)
+_C.TEST.AQE.GALLERY_ONLY = False
 
 # Re-rank
 _C.TEST.RERANK = CN({"ENABLED": False})
@@ -355,3 +366,5 @@ _C.OUTPUT_DIR = "logs/"
 # for about 10k iterations. It usually hurts total time, but can benefit for certain models.
 # If input images have the same or similar sizes, benchmark is often helpful.
 _C.CUDNN_BENCHMARK = False
+# global RNG seed (released code hard-coded 0); different seeds give different soup ingredients
+_C.SEED = 0

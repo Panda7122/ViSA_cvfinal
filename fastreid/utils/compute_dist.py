@@ -62,6 +62,19 @@ def k_reciprocal_neigh(initial_rank, i, k1):
 
 
 @torch.no_grad()
+def _torch_knn_l2(features, k, chunk=4096):
+    """Indices of the k nearest neighbours (squared L2, self included) of every row, on GPU."""
+    x = features.float()
+    sq = (x * x).sum(1)
+    out = []
+    for s in range(0, x.size(0), chunk):
+        q = x[s:s + chunk]
+        d = sq[s:s + chunk, None] + sq[None, :] - 2 * q @ x.t()
+        out.append(d.topk(k, dim=1, largest=False).indices)
+    return torch.cat(out)
+
+
+@torch.no_grad()
 def compute_jaccard_distance(features, k1=20, k2=6, search_option=0, fp16=False):
     if search_option < 3:
         # torch.cuda.empty_cache()
@@ -71,7 +84,10 @@ def compute_jaccard_distance(features, k1=20, k2=6, search_option=0, fp16=False)
     N = features.size(0)
     mat_type = np.float16 if fp16 else np.float32
 
-    if search_option == 0:
+    if search_option == 0 and not hasattr(faiss, "StandardGpuResources"):
+        # faiss-cpu build: exact L2 kNN with torch on the GPU (same result as faiss bruteForceKnn)
+        initial_rank = _torch_knn_l2(features, k1).cpu().numpy()
+    elif search_option == 0:
         # GPU + PyTorch CUDA Tensors (1)
         res = faiss.StandardGpuResources()
         res.setDefaultNullStreamAllDevices()
@@ -121,12 +137,11 @@ def compute_jaccard_distance(features, k1=20, k2=6, search_option=0, fp16=False)
 
         x = features[i].unsqueeze(0).contiguous()
         y = features[k_reciprocal_expansion_index]
-        m, n = x.size(0), y.size(0)
-        dist = (
-                torch.pow(x, 2).sum(dim=1, keepdim=True).expand(m, n)
-                + torch.pow(y, 2).sum(dim=1, keepdim=True).expand(n, m).t()
-        )
-        dist.addmm_(x, y.t(), beta=1, alpha=-2)
+        # squared L2; out-of-place (in-place addmm_ on the strided sum of two expands fails in
+        # recent cuBLAS with CUBLAS_STATUS_INVALID_VALUE)
+        dist = (torch.pow(x, 2).sum(dim=1, keepdim=True)
+                + torch.pow(y, 2).sum(dim=1).unsqueeze(0)
+                - 2 * (x @ y.t()))
 
         if fp16:
             V[i, k_reciprocal_expansion_index] = (

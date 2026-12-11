@@ -86,6 +86,7 @@ class Baseline_multiview_ViSA(nn.Module):
                 {
                     # loss name
                     'loss_names': cfg.MODEL.LOSSES.NAME,
+                    'lb_lambda': cfg.MODEL.LOSSES.LB_LAMBDA,
 
                     # loss hyperparameters
                     'ce': {
@@ -158,7 +159,7 @@ class Baseline_multiview_ViSA(nn.Module):
             view_outputs = self.view_heads(view_feats, targets_view)
 
             losses = self.losses(outputs, outputs_global, local_outputs, view_outputs, targets, targets_view)
-            losses['load_balance_loss'] = 0.0001 * load_balance_loss_s
+            losses['load_balance_loss'] = self.loss_kwargs['lb_lambda'] * load_balance_loss_s
             return losses
         else:
             outputs = self.heads(features)
@@ -178,7 +179,9 @@ class Baseline_multiview_ViSA(nn.Module):
         else:
             raise TypeError("batched_inputs must be dict or torch.Tensor, but get {}".format(type(batched_inputs)))
 
-        images.sub_(self.pixel_mean).div_(self.pixel_std)
+        # out-of-place: the in-place sub_/div_ modified batched_inputs['images'], so flip-test
+        # (which re-feeds the same tensor flipped) normalised the images twice
+        images = (images - self.pixel_mean) / self.pixel_std
         return images
 
     def losses(self, outputs, outputs_global, outputs_local, outputs_view, gt_labels, view_labels):

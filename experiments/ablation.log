@@ -1,0 +1,37 @@
+[2026-12-03 16:59:27] start lb1e-3: MODEL.LOSSES.LB_LAMBDA 0.001
+[2026-12-03 19:05:19] end lb1e-3 (exit 0)
+| LAGPeR_A2G | 40.48    | 55.09    | 62.11     | 29.54 | 11.77  | 35.01    |
+| LAGPeR_G2A | 33.78    | 47.67    | 54.92     | 32.46 | 23.29  | 33.12    |
+| LAGPeR_G2AG | 21.93    | 34.90    | 43.86     | 17.87 | 7.14   | 19.90    |
+[2026-12-03 19:05:19] start paper_hp: SOLVER.IMS_PER_BATCH 256 MODEL.BACKBONE.TOP_K 2 MODEL.BACKBONE.PROMPT_LEN 16
+[2026-12-03 20:59:56] end paper_hp (exit 0)
+| LAGPeR_A2G | 40.58    | 54.79    | 63.23     | 29.68 | 11.94  | 35.13    |
+| LAGPeR_G2A | 34.50    | 49.31    | 57.09     | 33.12 | 23.53  | 33.81    |
+| LAGPeR_G2AG | 24.10    | 37.62    | 46.52     | 19.34 | 7.77   | 21.72    |
+[2026-12-03 20:59:56] start sep_gcn: MODEL.BACKBONE.SEPARATE_VIEW_GCN True
+[2026-12-03 23:37:26] end sep_gcn (exit 0)
+| LAGPeR_A2G | 39.89    | 54.86    | 62.41     | 29.56 | 11.95  | 34.72    |
+| LAGPeR_G2A | 33.55    | 47.96    | 55.02     | 32.46 | 23.29  | 33.01    |
+| LAGPeR_G2AG | 21.57    | 34.70    | 43.57     | 17.78 | 7.09   | 19.67    |
+[2026-12-03 23:37:26] start pq_topk: MODEL.BACKBONE.GCN_PER_QUERY_TOPK True
+[2026-12-04 01:43:32] end pq_topk (exit 0)
+| LAGPeR_A2G | 40.94    | 55.94    | 62.51     | 30.04 | 11.96  | 35.49    |
+| LAGPeR_G2A | 33.88    | 48.36    | 55.29     | 32.72 | 23.73  | 33.30    |
+| LAGPeR_G2AG | 22.19    | 35.16    | 44.29     | 18.21 | 7.15   | 20.20    |
+[2026-12-04 01:43:32] start gcn_grad: MODEL.BACKBONE.GCN_GRAD True
+[2026-12-04 03:49:19] end gcn_grad (exit 0)
+| LAGPeR_A2G | 40.12    | 54.92    | 62.08     | 29.61 | 12.02  | 34.87    |
+| LAGPeR_G2A | 33.85    | 47.87    | 55.02     | 32.61 | 23.41  | 33.23    |
+| LAGPeR_G2AG | 22.16    | 34.83    | 43.24     | 18.02 | 7.12   | 20.09    |
+[2026-12-04 03:49:19] all done
+skip lb1e-3
+skip paper_hp
+skip sep_gcn
+skip pq_topk
+skip gcn_grad
+[2026-12-05 16:24:31] all done
+[2026-12-05 16:24:31] start combo_hp_pq: SOLVER.IMS_PER_BATCH 256 MODEL.BACKBONE.TOP_K 2 MODEL.BACKBONE.PROMPT_LEN 16 MODEL.BACKBONE.GCN_PER_QUERY_TOPK True
+[2026-12-05 18:25:32] end combo_hp_pq (exit 0)
+| LAGPeR_A2G | 40.05    | 54.46    | 62.48     | 29.38 | 11.73  | 34.72    |
+| LAGPeR_G2A | 33.81    | 48.06    | 56.27     | 32.51 | 23.26  | 33.16    |
+| LAGPeR_G2AG | 23.44    | 36.74    | 45.63     | 18.90 | 7.49   | 21.17    |
