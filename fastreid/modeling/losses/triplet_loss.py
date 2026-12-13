@@ -42,7 +42,9 @@ def hard_example_mining(dist_mat, is_pos, is_neg):
     dist_ap, _ = torch.max(dist_mat * is_pos, dim=1)
     # `dist_an` means distance(anchor, negative)
     # both `dist_an` and `relative_n_inds` with shape [N]
-    dist_an, _ = torch.min(dist_mat * is_neg + is_pos * 1e9, dim=1)
+    # mask every non-negative (not just positives) so a reduced positive set can't leak zero-distance 'negatives';
+    # identical to the old `is_pos * 1e9` whenever is_pos == 1 - is_neg
+    dist_an, _ = torch.min(dist_mat * is_neg + (1 - is_neg) * 1e9, dim=1)
 
     return dist_ap, dist_an
 
@@ -73,7 +75,7 @@ def weighted_example_mining(dist_mat, is_pos, is_neg):
     return dist_ap, dist_an
 
 
-def triplet_loss(embedding, targets, margin, norm_feat, hard_mining):
+def triplet_loss(embedding, targets, margin, norm_feat, hard_mining, views=None):
     r"""Modified from Tong Xiao's open-reid (https://github.com/Cysu/open-reid).
     Related Triplet Loss theory can be found in paper 'In Defense of the Triplet
     Loss for Person Re-Identification'."""
@@ -94,6 +96,13 @@ def triplet_loss(embedding, targets, margin, norm_feat, hard_mining):
     N = dist_mat.size(0)
     is_pos = targets.view(N, 1).expand(N, N).eq(targets.view(N, 1).expand(N, N).t()).float()
     is_neg = targets.view(N, 1).expand(N, N).ne(targets.view(N, 1).expand(N, N).t()).float()
+
+    if views is not None:
+        # cross-view triplet: positives must come from the other view; anchors whose identity
+        # has no other-view sample in the batch keep all their positives
+        cross = views.view(N, 1).ne(views.view(1, N)).float()
+        has_cross = (is_pos * cross).sum(dim=1, keepdim=True) > 0
+        is_pos = torch.where(has_cross, is_pos * cross, is_pos)
 
     if hard_mining:
         dist_ap, dist_an = hard_example_mining(dist_mat, is_pos, is_neg)

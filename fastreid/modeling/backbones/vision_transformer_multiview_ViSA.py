@@ -573,7 +573,7 @@ def cal_edge_emb(x, p=2, dim=-1):  # v1_graph---taking the similairty by
 
 class GraphConvolution(nn.Module):
     def __init__(self, hidden_dim, class_num=None, sparse_inputs=False, bias=False,
-                 dropout=0.0):
+                 dropout=0.0, learn_edge=False, edge_dim=64):
         super().__init__()
         self.act = nn.Tanh()
         self.dropout = dropout
@@ -583,6 +583,13 @@ class GraphConvolution(nn.Module):
         self.gcn_weights = nn.Parameter(torch.ones(self.hidden_dim, self.hidden_dim))
         # self.gcn_bias = nn.Parameter(torch.zeros(class_num, self.hidden_dim))
         self.reset_parameters()
+        self.learn_edge = learn_edge
+        if learn_edge:
+            # learnable correction to the fixed cosine edges; edge_k starts at zero so training
+            # begins from the (row-normalised) original graph
+            self.edge_q = nn.Linear(hidden_dim, edge_dim, bias=False)
+            self.edge_k = nn.Linear(hidden_dim, edge_dim, bias=False)
+            nn.init.zeros_(self.edge_k.weight)
 
     def reset_parameters(self):
         stdv = 1. / math.sqrt(self.gcn_weights.size(1))
@@ -644,6 +651,8 @@ class GraphConvolution(nn.Module):
                 c_n = s_qn * d_q.rsqrt().unsqueeze(-1) * d_n.rsqrt()        # [B,P,K]
 
         q_w = torch.matmul(query, self.gcn_weights)                         # [B,P,D]
+        if self.learn_edge:
+            c_q, c_n = self._learned_coef(query, nbr, c_q, c_n, per_query)
         if per_query:
             # sum_k c_k (n_k W) == (sum_k c_k n_k) W: weight first, so no [B,P,K,D] product is kept
             nbr_term = torch.matmul(torch.einsum('bpk,bpkd->bpd', c_n.to(nbr.dtype), nbr), self.gcn_weights)
@@ -652,6 +661,23 @@ class GraphConvolution(nn.Module):
             nbr_term = torch.matmul(c_n.to(n_w.dtype), n_w)
         output = c_q.to(q_w.dtype) * q_w + nbr_term
         return self.act(output)
+
+    def _learned_coef(self, query, nbr, c_q, c_n, per_query):
+        """GAT-style edges: softmax over {self, neighbours} of log(fixed coef) + <q W_q, n W_k> / sqrt(d).
+        Gradients reach query / nbr only if they were not detached (GCN_GRAD)."""
+        with torch.autocast(device_type=query.device.type, enabled=False):
+            qe = self.edge_q(query.float())                                  # [B,P,d]
+            ke_q = self.edge_k(query.float())                                # [B,P,d]
+            ke_n = self.edge_k(nbr.float())                                  # [B,K,d] / [B,P,K,d]
+            scale = qe.shape[-1] ** -0.5
+            s_q = (qe * ke_q).sum(-1, keepdim=True) * scale                  # [B,P,1]
+            if per_query:
+                s_n = torch.einsum('bpd,bpkd->bpk', qe, ke_n) * scale        # [B,P,K]
+            else:
+                s_n = torch.einsum('bpd,bkd->bpk', qe, ke_n) * scale         # [B,P,K]
+            prior = torch.cat([c_q, c_n], -1).clamp(min=1e-6).log()          # [B,P,1+K]
+            alpha = torch.softmax(prior + torch.cat([s_q, s_n], -1), dim=-1)
+        return alpha[..., :1], alpha[..., 1:]
 
 
 class Vision_Transformer_ViSA(nn.Module):
@@ -712,6 +738,7 @@ class Vision_Transformer_ViSA(nn.Module):
         self.use_view_gcn = cfg.MODEL.BACKBONE.USE_VIEW_GCN
         self.gcn_grad = cfg.MODEL.BACKBONE.GCN_GRAD
         self.per_query_topk = cfg.MODEL.BACKBONE.PER_QUERY_TOPK
+        learn_edge = cfg.MODEL.BACKBONE.LEARN_EDGE
         self.share_experts = nn.ModuleList([
             MoEBlock(num_heads, self.in_planes, self.prompt_len) for _ in range(self.num_experts_per_type)
         ])
@@ -725,8 +752,8 @@ class Vision_Transformer_ViSA(nn.Module):
         self.sky_router = Router(self.in_planes, self.num_experts_per_type, self.top_k)
         self.ground_router = Router(self.in_planes, self.num_experts_per_type, self.top_k)
 
-        self.share_gcn = GraphConvolution(self.in_planes, class_num=self.prompt_len)
-        self.view_gcn = GraphConvolution(self.in_planes, class_num=self.prompt_len)
+        self.share_gcn = GraphConvolution(self.in_planes, class_num=self.prompt_len, learn_edge=learn_edge)
+        self.view_gcn = GraphConvolution(self.in_planes, class_num=self.prompt_len, learn_edge=learn_edge)
         self.norm_share = nn.LayerNorm(self.in_planes)
         self.norm_view = nn.LayerNorm(self.in_planes)
         self.final_attn_token_to_image = OutAttenBlock(self.in_planes, num_heads)

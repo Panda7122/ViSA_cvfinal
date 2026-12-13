@@ -1,0 +1,8 @@
+_BASE_: visa_fix.yml
+
+# model selection: train on 90% of train ids, evaluate only on the 10% held-out ids (never the test set)
+DATASETS:
+  NAMES: ("CARGO_TRV",)
+  TESTS: ("CARGO_VAL", "CARGO_VAL_AG", "CARGO_VAL_DIS", "CARGO_VAL_AG_DIS")
+
+OUTPUT_DIR: logs/CARGO/ViSA_fix_val

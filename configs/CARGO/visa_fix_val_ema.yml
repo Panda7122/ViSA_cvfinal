@@ -1,0 +1,8 @@
+_BASE_: visa_fix_val.yml
+
+# improvement 2: exponential moving average of weights, used for the final eval/checkpoint
+SOLVER:
+  EMA:
+    ENABLED: True
+
+OUTPUT_DIR: logs/CARGO/ViSA_fix_val_ema

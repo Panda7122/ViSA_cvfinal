@@ -1,0 +1,28 @@
+_BASE_: visa_fix.yml
+
+# LAGPeR training recipe picked on the scene validation split (visa_fix_vals.yml), never on test:
+# - CARGO's stride / prompt length / top-k and the paper's 64 x 4 batch with top-2 experts
+# - AutoAugment: the test scenes (cameras 14-22) are unseen, and photometric augmentation gave the
+#   largest validation gain; validation mAP rises with p up to 0.5 and is flat from 0.5 to 1.0
+# base with the same recipe: add MODEL.BACKBONE.USE_VIEW_GCN False MODEL.BACKBONE.GCN_GRAD False MODEL.BACKBONE.PER_QUERY_TOPK False
+MODEL:
+  BACKBONE:
+    STRIDE_SIZE: (12,12)
+    PROMPT_LEN: 16
+    TOP_K: 2
+
+INPUT:
+  AUTOAUG:
+    ENABLED: True
+    PROB: 0.5
+
+DATALOADER:
+  NUM_INSTANCE: 4
+
+SOLVER:
+  IMS_PER_BATCH: 256
+
+TEST:
+  EVAL_PERIOD: 120  # evaluate the last epoch only, so no checkpoint is picked on test
+
+OUTPUT_DIR: logs/LAGPeR/ViSA_fix_aug

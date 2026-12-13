@@ -24,6 +24,7 @@ from fastreid.utils.timer import Timer
 from .train_loop import HookBase
 
 __all__ = [
+    "ModelEMA",
     "CallbackHook",
     "IterationTimer",
     "PeriodicWriter",
@@ -532,3 +533,30 @@ class SWA(HookBase):
         is_final = next_iter == self.trainer.max_iter
         if is_final:
             self.trainer.optimizer.swap_swa_param()
+
+
+class ModelEMA(HookBase):
+    """
+    Exponential moving average of all weights/buffers. The EMA weights are loaded into
+    the model after the last epoch, so the final eval and model_final use them.
+    """
+
+    def __init__(self, model, decay):
+        self.model = model.module if isinstance(model, DistributedDataParallel) else model
+        self.decay = decay
+        self.num_updates = 0
+        self.ema = {k: v.detach().clone() for k, v in self.model.state_dict().items()}
+
+    @torch.no_grad()
+    def after_step(self):
+        self.num_updates += 1
+        d = min(self.decay, (1 + self.num_updates) / (10 + self.num_updates))  # warm-up so early weights don't dominate
+        for k, v in self.model.state_dict().items():
+            if v.dtype.is_floating_point:
+                self.ema[k].mul_(d).add_(v.detach(), alpha=1 - d)
+            else:
+                self.ema[k].copy_(v)
+
+    def after_epoch(self):
+        if self.trainer.epoch + 1 >= self.trainer.max_epoch:
+            self.model.load_state_dict(self.ema)
