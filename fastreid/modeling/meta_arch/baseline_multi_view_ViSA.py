@@ -16,6 +16,15 @@ from fastreid.modeling.losses import *
 from .build import META_ARCH_REGISTRY
 
 
+
+def _load_balance_weight(cfg, default=1e-4):
+    """MoE load-balance weight. Set A configs use MODEL.LOSSES.BALANCE_WEIGHT, set B configs use
+    MODEL.LOSSES.LB_LAMBDA (both default to the released 1e-4); whichever was changed wins."""
+    a, b = cfg.MODEL.LOSSES.BALANCE_WEIGHT, cfg.MODEL.LOSSES.LB_LAMBDA
+    if a != default and b != default and a != b:
+        raise ValueError(f"MODEL.LOSSES.BALANCE_WEIGHT={a} and LB_LAMBDA={b} disagree; set only one")
+    return b if b != default else a
+
 @META_ARCH_REGISTRY.register()
 class Baseline_multiview_ViSA(nn.Module):
     """
@@ -90,7 +99,7 @@ class Baseline_multiview_ViSA(nn.Module):
                 {
                     # loss name
                     'loss_names': cfg.MODEL.LOSSES.NAME,
-                    'balance_weight': cfg.MODEL.LOSSES.BALANCE_WEIGHT,
+                    'balance_weight': _load_balance_weight(cfg),
 
                     # loss hyperparameters
                     'ce': {
@@ -192,7 +201,9 @@ class Baseline_multiview_ViSA(nn.Module):
         else:
             raise TypeError("batched_inputs must be dict or torch.Tensor, but get {}".format(type(batched_inputs)))
 
-        images.sub_(self.pixel_mean).div_(self.pixel_std)
+        # out-of-place: the in-place sub_/div_ modified batched_inputs['images'], so flip-test
+        # (which re-feeds the same tensor flipped) normalised the images twice
+        images = (images - self.pixel_mean) / self.pixel_std
         return images
 
     def losses(self, outputs, outputs_global, outputs_local, outputs_view, gt_labels, view_labels):

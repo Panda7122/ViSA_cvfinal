@@ -1,0 +1,49 @@
+[2026-12-10 11:43:16] start CARGO/ni8: DATALOADER.NUM_INSTANCE 8
+[2026-12-10 13:45:10] end CARGO/ni8 (exit 0)
+| subset   | # ids   | # images   | # cameras   |
+| query    | 89      | 178        | 8           |
+| gallery  | 2447    | 32268      | 8           |
+| CARGO_GG  | 84.82    | 91.96    | 91.96     | 81.44 | 75.29  | 83.13    |
+[2026-12-10 13:45:10] start LAGPeR/s1: SEED 1
+[2026-12-10 15:44:01] end LAGPeR/s1 (exit 0)
+| subset   | # ids   | # images   | # cameras   |
+| query    | 1523    | 3046       | 6           |
+| gallery  | 1524    | 20204      | 18          |
+| LAGPeR_G2AG | 23.97    | 37.92    | 46.85     | 19.44 | 7.76   | 21.70    |
+[2026-12-10 15:44:01] start CARGO/ls01: MODEL.LOSSES.CE.EPSILON 0.1
+[2026-12-10 18:05:39] end CARGO/ls01 (exit 0)
+| subset   | # ids   | # images   | # cameras   |
+| query    | 89      | 178        | 8           |
+| gallery  | 2447    | 32268      | 8           |
+| CARGO_GG  | 88.39    | 92.86    | 92.86     | 82.89 | 75.71  | 85.64    |
+[2026-12-10 18:05:39] start LAGPeR/s2_ni4: SEED 2 DATALOADER.NUM_INSTANCE 4
+[2026-12-10 20:21:10] end LAGPeR/s2_ni4 (exit 0)
+| subset   | # ids   | # images   | # cameras   |
+| query    | 1523    | 3046       | 6           |
+| gallery  | 1524    | 20204      | 18          |
+| LAGPeR_G2AG | 25.05    | 39.43    | 48.23     | 20.01 | 7.99   | 22.53    |
+[2026-12-10 20:21:10] start CARGO/s1: SEED 1
+[2026-12-10 22:45:32] end CARGO/s1 (exit 0)
+| subset   | # ids   | # images   | # cameras   |
+| query    | 89      | 178        | 8           |
+| gallery  | 2447    | 32268      | 8           |
+| CARGO_GG  | 86.61    | 90.18    | 93.75     | 81.85 | 74.69  | 84.23    |
+[2026-12-10 22:45:32] start LAGPeR/s3_ls: SEED 3 MODEL.LOSSES.CE.EPSILON 0.1
+[2026-12-11 01:01:43] end LAGPeR/s3_ls (exit 0)
+| subset   | # ids   | # images   | # cameras   |
+| query    | 1523    | 3046       | 6           |
+| gallery  | 1524    | 20204      | 18          |
+| LAGPeR_G2AG | 22.92    | 35.55    | 43.93     | 18.41 | 7.30   | 20.66    |
+[2026-12-11 01:01:43] start CARGO/s2_ls: SEED 2 MODEL.LOSSES.CE.EPSILON 0.1
+[2026-12-11 03:27:47] end CARGO/s2_ls (exit 0)
+| subset   | # ids   | # images   | # cameras   |
+| query    | 89      | 178        | 8           |
+| gallery  | 2447    | 32268      | 8           |
+| CARGO_GG  | 82.14    | 91.96    | 93.75     | 79.63 | 72.52  | 80.89    |
+[2026-12-11 03:27:47] start LAGPeR/s4_ni4: SEED 4 DATALOADER.NUM_INSTANCE 4
+[2026-12-11 05:42:18] end LAGPeR/s4_ni4 (exit 0)
+| subset   | # ids   | # images   | # cameras   |
+| query    | 1523    | 3046       | 6           |
+| gallery  | 1524    | 20204      | 18          |
+| LAGPeR_G2AG | 24.69    | 38.31    | 47.14     | 19.83 | 7.95   | 22.26    |
+[2026-12-11 05:42:18] all done

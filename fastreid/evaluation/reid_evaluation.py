@@ -86,7 +86,8 @@ class ReidEvaluator(DatasetEvaluator):
             qe_time = self.cfg.TEST.AQE.QE_TIME
             qe_k = self.cfg.TEST.AQE.QE_K
             alpha = self.cfg.TEST.AQE.ALPHA
-            query_features, gallery_features = aqe(query_features, gallery_features, qe_time, qe_k, alpha)
+            query_features, gallery_features = aqe(query_features, gallery_features, qe_time, qe_k, alpha,
+                                                   self.cfg.TEST.AQE.GALLERY_ONLY)
 
         dist = build_dist(query_features, gallery_features, self.cfg.TEST.METRIC)
 

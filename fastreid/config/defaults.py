@@ -72,11 +72,18 @@ _C.MODEL.BACKBONE.PROMPT_NAIVE_PROMPT = False
 _C.MODEL.BACKBONE.EXPERTS = 8
 _C.MODEL.BACKBONE.TOP_K = 2
 _C.MODEL.BACKBONE.GRAPH_TOP_K = 64
-# DLFM fixes (all False = released ViSA behaviour)
-_C.MODEL.BACKBONE.USE_VIEW_GCN = False    # view branch uses its own view_gcn instead of share_gcn
-_C.MODEL.BACKBONE.GCN_GRAD = False        # let gradients flow from the GCN into queries / patch tokens
-_C.MODEL.BACKBONE.PER_QUERY_TOPK = False  # each expert query picks its own top-k patches (paper Eq. 8)
+# DLFM fixes F1-F3 (all False = released ViSA behaviour).
+# Two implementations exist; each keeps its own flag names so that both sets of report numbers stay
+# reproducible bit for bit. Do not enable a set-A and a set-B per-query flag together.
+# GCN_GRAD (F2) has the same meaning in both.
+_C.MODEL.BACKBONE.GCN_GRAD = False        # F2: let gradients flow from the GCN into queries / patch tokens
+# set A (report: CARGO set A, LAGPeR set A, Fix / Fix+UR):
+_C.MODEL.BACKBONE.USE_VIEW_GCN = False    # F1: view branch uses its own view_gcn instead of share_gcn
+_C.MODEL.BACKBONE.PER_QUERY_TOPK = False  # F3: each expert query picks its own top-k patches (paper Eq. 8)
 _C.MODEL.BACKBONE.LEARN_EDGE = False      # method A: learnable (GAT-style) correction to the fixed cosine GCN edges
+# set B (report: set-B rows of the DLFM / recipe ablations):
+_C.MODEL.BACKBONE.SEPARATE_VIEW_GCN = False   # F1, same effect as USE_VIEW_GCN
+_C.MODEL.BACKBONE.GCN_PER_QUERY_TOPK = False  # F3, dense-scatter implementation (forward_query_idx)
 
 
 # ---------------------------------------------------------------------------- #
@@ -124,6 +131,8 @@ _C.MODEL.LOSSES.CE.SCALE = 1.0
 _C.MODEL.LOSSES.CE.VIEW_ID = False
 _C.MODEL.LOSSES.CE.VIEW_OREG = False
 _C.MODEL.LOSSES.CE.VIEW_LAMBDA = 1.0
+# weight of the MoE load-balance loss (released code: 1e-4, paper Fig. 8 best: 1e-3)
+_C.MODEL.LOSSES.LB_LAMBDA = 0.0001
 
 
 # Focal Loss options
@@ -349,6 +358,8 @@ _C.TEST.AQE = CN({"ENABLED": False})
 _C.TEST.AQE.ALPHA = 3.0
 _C.TEST.AQE.QE_TIME = 1
 _C.TEST.AQE.QE_K = 5
+# expand only with gallery neighbours (original QE); default False = fastreid behaviour (query+gallery pool)
+_C.TEST.AQE.GALLERY_ONLY = False
 
 # Re-rank
 _C.TEST.RERANK = CN({"ENABLED": False})
@@ -372,5 +383,5 @@ _C.OUTPUT_DIR = "logs/"
 # If input images have the same or similar sizes, benchmark is often helpful.
 _C.CUDNN_BENCHMARK = False
 
-# Global random seed (0 = the value the released code hard-coded)
+# Global random seed (0 = the value the released code hard-coded); different seeds give different soup ingredients
 _C.SEED = 0
