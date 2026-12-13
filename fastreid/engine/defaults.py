@@ -312,6 +312,9 @@ class DefaultTrainer(TrainerBase):
             self._last_eval_results = self.test(self.cfg, self.model)
             return self._last_eval_results
 
+        if cfg.SOLVER.EMA.ENABLED:
+            ret.append(hooks.ModelEMA(self.model, cfg.SOLVER.EMA.DECAY))  # must precede EvalHook/checkpointer
+
         # Do evaluation before checkpointer, because then if it fails,
         # we can use the saved checkpoint to debug.
         ret.append(hooks.EvalHook(cfg.TEST.EVAL_PERIOD, test_and_save_results))

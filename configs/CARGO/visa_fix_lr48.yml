@@ -1,0 +1,13 @@
+_BASE_: visa_fix.yml
+
+# CARGO settings picked on the validation split (visa_fix_val.yml), never on test:
+# - learning rate: highest mean mAP of CARGO_VAL_DIS and CARGO_VAL_AG_DIS among 0.008 / 0.016 / 0.024 / 0.032 / 0.048
+# - pre-BNNeck features at test: +1.8 / +1.1 validation mAP over the BNNeck output
+# base with the same settings: add MODEL.BACKBONE.USE_VIEW_GCN False MODEL.BACKBONE.GCN_GRAD False MODEL.BACKBONE.PER_QUERY_TOPK False
+SOLVER:
+  BASE_LR: 0.048
+
+TEST:
+  EVAL_FEAT: before
+
+OUTPUT_DIR: logs/CARGO/ViSA_fix_lr48

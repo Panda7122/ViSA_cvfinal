@@ -343,7 +343,8 @@ class PeriodicCheckpointer:
                 self.checkpointer.save(
                     "model_best", **additional_state
                 )
-            # self.checkpointer.save("model_final", **additional_state)
+            # keep the last-epoch weights so reported numbers don't depend on test-set model selection
+            self.checkpointer.save("model_final", **additional_state)
 
     def save(self, name: str, **kwargs: Any):
         """

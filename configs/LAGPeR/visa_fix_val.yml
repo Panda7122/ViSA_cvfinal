@@ -1,0 +1,11 @@
+_BASE_: visa_fix.yml
+
+# validation split: train on 90% of the train identities, evaluate on the held-out 10% (fastreid/data/datasets/lagper.py)
+DATASETS:
+  NAMES: ("LAGPeR_TRV",)
+  TESTS: ("LAGPeR_VAL_A2G", "LAGPeR_VAL_G2A", "LAGPeR_VAL_G2AG", "LAGPeR_VAL_A2G_DIS", "LAGPeR_VAL_G2A_DIS", "LAGPeR_VAL_G2AG_DIS")
+
+TEST:
+  EVAL_PERIOD: 120
+
+OUTPUT_DIR: logs/LAGPeR/ViSA_fix_val

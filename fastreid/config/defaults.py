@@ -72,13 +72,18 @@ _C.MODEL.BACKBONE.PROMPT_NAIVE_PROMPT = False
 _C.MODEL.BACKBONE.EXPERTS = 8
 _C.MODEL.BACKBONE.TOP_K = 2
 _C.MODEL.BACKBONE.GRAPH_TOP_K = 64
-# DLFM variants (defaults reproduce the released code)
-# use the dedicated view_gcn for the view-specific branch (paper: one GCN per branch)
-_C.MODEL.BACKBONE.SEPARATE_VIEW_GCN = False
-# select top-k neighbours per expert token Q (paper Eq. 8) instead of per CLS/view token
-_C.MODEL.BACKBONE.GCN_PER_QUERY_TOPK = False
-# let gradients of the GCN flow into the expert tokens and patch tokens
-_C.MODEL.BACKBONE.GCN_GRAD = False
+# DLFM fixes F1-F3 (all False = released ViSA behaviour).
+# Two implementations exist; each keeps its own flag names so that both sets of report numbers stay
+# reproducible bit for bit. Do not enable a set-A and a set-B per-query flag together.
+# GCN_GRAD (F2) has the same meaning in both.
+_C.MODEL.BACKBONE.GCN_GRAD = False        # F2: let gradients flow from the GCN into queries / patch tokens
+# set A (report: CARGO set A, LAGPeR set A, Fix / Fix+UR):
+_C.MODEL.BACKBONE.USE_VIEW_GCN = False    # F1: view branch uses its own view_gcn instead of share_gcn
+_C.MODEL.BACKBONE.PER_QUERY_TOPK = False  # F3: each expert query picks its own top-k patches (paper Eq. 8)
+_C.MODEL.BACKBONE.LEARN_EDGE = False      # method A: learnable (GAT-style) correction to the fixed cosine GCN edges
+# set B (report: set-B rows of the DLFM / recipe ablations):
+_C.MODEL.BACKBONE.SEPARATE_VIEW_GCN = False   # F1, same effect as USE_VIEW_GCN
+_C.MODEL.BACKBONE.GCN_PER_QUERY_TOPK = False  # F3, dense-scatter implementation (forward_query_idx)
 
 
 # ---------------------------------------------------------------------------- #
@@ -92,6 +97,8 @@ _C.MODEL.HEADS.NORM = "BN"
 _C.MODEL.HEADS.NUM_CLASSES = 0
 # Embedding dimension in head
 _C.MODEL.HEADS.EMBEDDING_DIM = 0
+# view-specific BNNeck (CBN-style, Zhuang et al. ECCV'20): ground images get their own BN, classifier stays shared
+_C.MODEL.HEADS.VIEW_BN = False
 # If use BNneck in embedding
 _C.MODEL.HEADS.WITH_BNNECK = False
 # Triplet feature using feature before(after) bnneck
@@ -110,6 +117,7 @@ _C.MODEL.HEADS.SCALE = 1
 # REID LOSSES options
 # ---------------------------------------------------------------------------- #
 _C.MODEL.LOSSES = CN()
+_C.MODEL.LOSSES.BALANCE_WEIGHT = 0.0001  # MoE load-balance loss weight; the ViSA paper reports lambda=0.001 as best
 _C.MODEL.LOSSES.NAME = ("CrossEntropyLoss",)
 
 # Cross Entropy Loss options
@@ -139,6 +147,7 @@ _C.MODEL.LOSSES.TRI.MARGIN = 0.3
 _C.MODEL.LOSSES.TRI.NORM_FEAT = False
 _C.MODEL.LOSSES.TRI.HARD_MINING = False
 _C.MODEL.LOSSES.TRI.SCALE = 1.0
+_C.MODEL.LOSSES.TRI.CROSS_VIEW = False  # hardest positive taken only from the other view
 
 # Circle Loss options
 _C.MODEL.LOSSES.CIRCLE = CN()
@@ -309,6 +318,10 @@ _C.SOLVER.FREEZE_ITERS = 0
 
 _C.SOLVER.CHECKPOINT_PERIOD = 20
 
+# Exponential moving average of weights, swapped in before the final eval/checkpoint
+_C.SOLVER.EMA = CN({"ENABLED": False})
+_C.SOLVER.EMA.DECAY = 0.9998
+
 # Number of images per batch across all machines.
 # This is global, so if we have 8 GPUs and IMS_PER_BATCH = 256, each GPU will
 # see 32 images per batch
@@ -334,6 +347,9 @@ _C.TEST.EVAL_PERIOD = 20
 # Number of images per batch across all machines.
 _C.TEST.IMS_PER_BATCH = 64
 _C.TEST.METRIC = "cosine"
+# how the global and local embeddings are combined at test time: concat (original) | norm_concat | global | local
+_C.TEST.FEAT_FUSION = "concat"
+_C.TEST.EVAL_FEAT = "after"  # "before": test with pre-BNNeck features (TransReID style); default keeps fastreid behaviour
 _C.TEST.ROC = CN({"ENABLED": False})
 _C.TEST.FLIP = CN({"ENABLED": False})
 
@@ -366,5 +382,6 @@ _C.OUTPUT_DIR = "logs/"
 # for about 10k iterations. It usually hurts total time, but can benefit for certain models.
 # If input images have the same or similar sizes, benchmark is often helpful.
 _C.CUDNN_BENCHMARK = False
-# global RNG seed (released code hard-coded 0); different seeds give different soup ingredients
+
+# Global random seed (0 = the value the released code hard-coded); different seeds give different soup ingredients
 _C.SEED = 0

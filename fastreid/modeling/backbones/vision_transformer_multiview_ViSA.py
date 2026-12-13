@@ -573,7 +573,7 @@ def cal_edge_emb(x, p=2, dim=-1):  # v1_graph---taking the similairty by
 
 class GraphConvolution(nn.Module):
     def __init__(self, hidden_dim, class_num=None, sparse_inputs=False, bias=False,
-                 dropout=0.0):
+                 dropout=0.0, learn_edge=False, edge_dim=64):
         super().__init__()
         self.act = nn.Tanh()
         self.dropout = dropout
@@ -583,6 +583,13 @@ class GraphConvolution(nn.Module):
         self.gcn_weights = nn.Parameter(torch.ones(self.hidden_dim, self.hidden_dim))
         # self.gcn_bias = nn.Parameter(torch.zeros(class_num, self.hidden_dim))
         self.reset_parameters()
+        self.learn_edge = learn_edge
+        if learn_edge:
+            # learnable correction to the fixed cosine edges; edge_k starts at zero so training
+            # begins from the (row-normalised) original graph
+            self.edge_q = nn.Linear(hidden_dim, edge_dim, bias=False)
+            self.edge_k = nn.Linear(hidden_dim, edge_dim, bias=False)
+            nn.init.zeros_(self.edge_k.weight)
 
     def reset_parameters(self):
         stdv = 1. / math.sqrt(self.gcn_weights.size(1))
@@ -652,29 +659,62 @@ class GraphConvolution(nn.Module):
         with d_j = A_j0 + sum_k clip(cos(n_j, n_k), 0) + 1.
         In the original code the node-feature tensor (feat_sp / feat_vp) is built inside
         `torch.no_grad()`, so the GCN only trains W and does NOT back-propagate into the queries or
-        the patch tokens. query / nbr are detached here to keep exactly that behaviour.
+        the patch tokens.
 
-        query: [B, P, D]   nbr: [B, K, D]   ->   [B, P, D]
+        query: [B, P, D]   nbr: [B, K, D] (shared by all queries) or [B, P, K, D] (per query)
+        -> [B, P, D]
+        grad=False keeps the released behaviour (no gradient into query / nbr). grad=True lets the
+        node features receive gradients; edge weights stay detached as in cal_edge_emb.
         """
         if not grad:
             query = query.detach()
             nbr = nbr.detach()
+        per_query = nbr.dim() == 4
         with torch.no_grad():
             with torch.autocast(device_type=query.device.type, enabled=False):
                 qn = F.normalize(query.detach().float(), dim=-1)            # [B,P,D]
-                nn_ = F.normalize(nbr.detach().float(), dim=-1)             # [B,K,D]
-                s_qn = torch.bmm(qn, nn_.transpose(1, 2)).clamp_(min=0)     # [B,P,K]
+                nn_ = F.normalize(nbr.detach().float(), dim=-1)             # [B,K,D] / [B,P,K,D]
                 a_qq = (qn * qn).sum(-1).clamp_(min=0) + 1                  # [B,P]
-                r_n = torch.bmm(nn_, nn_.transpose(1, 2)).clamp_(min=0).sum(-1) + 1  # [B,K]
+                if per_query:
+                    s_qn = torch.einsum('bpd,bpkd->bpk', qn, nn_).clamp_(min=0)               # [B,P,K]
+                    r_n = torch.einsum('bpkd,bpjd->bpkj', nn_, nn_).clamp_(min=0).sum(-1) + 1  # [B,P,K]
+                    d_n = s_qn + r_n
+                else:
+                    s_qn = torch.bmm(qn, nn_.transpose(1, 2)).clamp_(min=0)     # [B,P,K]
+                    r_n = torch.bmm(nn_, nn_.transpose(1, 2)).clamp_(min=0).sum(-1) + 1  # [B,K]
+                    d_n = s_qn + r_n.unsqueeze(1)                               # [B,P,K]
                 d_q = a_qq + s_qn.sum(-1)                                   # [B,P]
-                d_n = s_qn + r_n.unsqueeze(1)                               # [B,P,K]
                 c_q = (a_qq / d_q).unsqueeze(-1)                            # [B,P,1]
                 c_n = s_qn * d_q.rsqrt().unsqueeze(-1) * d_n.rsqrt()        # [B,P,K]
 
         q_w = torch.matmul(query, self.gcn_weights)                         # [B,P,D]
-        n_w = torch.matmul(nbr, self.gcn_weights)                           # [B,K,D]
-        output = c_q.to(q_w.dtype) * q_w + torch.matmul(c_n.to(n_w.dtype), n_w)
+        if self.learn_edge:
+            c_q, c_n = self._learned_coef(query, nbr, c_q, c_n, per_query)
+        if per_query:
+            # sum_k c_k (n_k W) == (sum_k c_k n_k) W: weight first, so no [B,P,K,D] product is kept
+            nbr_term = torch.matmul(torch.einsum('bpk,bpkd->bpd', c_n.to(nbr.dtype), nbr), self.gcn_weights)
+        else:
+            n_w = torch.matmul(nbr, self.gcn_weights)                       # [B,K,D]
+            nbr_term = torch.matmul(c_n.to(n_w.dtype), n_w)
+        output = c_q.to(q_w.dtype) * q_w + nbr_term
         return self.act(output)
+
+    def _learned_coef(self, query, nbr, c_q, c_n, per_query):
+        """GAT-style edges: softmax over {self, neighbours} of log(fixed coef) + <q W_q, n W_k> / sqrt(d).
+        Gradients reach query / nbr only if they were not detached (GCN_GRAD)."""
+        with torch.autocast(device_type=query.device.type, enabled=False):
+            qe = self.edge_q(query.float())                                  # [B,P,d]
+            ke_q = self.edge_k(query.float())                                # [B,P,d]
+            ke_n = self.edge_k(nbr.float())                                  # [B,K,d] / [B,P,K,d]
+            scale = qe.shape[-1] ** -0.5
+            s_q = (qe * ke_q).sum(-1, keepdim=True) * scale                  # [B,P,1]
+            if per_query:
+                s_n = torch.einsum('bpd,bpkd->bpk', qe, ke_n) * scale        # [B,P,K]
+            else:
+                s_n = torch.einsum('bpd,bkd->bpk', qe, ke_n) * scale         # [B,P,K]
+            prior = torch.cat([c_q, c_n], -1).clamp(min=1e-6).log()          # [B,P,1+K]
+            alpha = torch.softmax(prior + torch.cat([s_q, s_n], -1), dim=-1)
+        return alpha[..., :1], alpha[..., 1:]
 
 
 class Vision_Transformer_ViSA(nn.Module):
@@ -732,9 +772,16 @@ class Vision_Transformer_ViSA(nn.Module):
         self.num_experts_per_type = cfg.MODEL.BACKBONE.EXPERTS
         self.top_k = cfg.MODEL.BACKBONE.TOP_K
         self.gtop_k = cfg.MODEL.BACKBONE.GRAPH_TOP_K
-        self.separate_view_gcn = cfg.MODEL.BACKBONE.SEPARATE_VIEW_GCN
-        self.gcn_per_query_topk = cfg.MODEL.BACKBONE.GCN_PER_QUERY_TOPK
-        self.gcn_grad = cfg.MODEL.BACKBONE.GCN_GRAD
+        self.gcn_grad = cfg.MODEL.BACKBONE.GCN_GRAD                       # F2 (both sets)
+        self.use_view_gcn = cfg.MODEL.BACKBONE.USE_VIEW_GCN               # F1, set A
+        self.per_query_topk = cfg.MODEL.BACKBONE.PER_QUERY_TOPK           # F3, set A
+        learn_edge = cfg.MODEL.BACKBONE.LEARN_EDGE                        # set A
+        self.separate_view_gcn = cfg.MODEL.BACKBONE.SEPARATE_VIEW_GCN     # F1, set B
+        self.gcn_per_query_topk = cfg.MODEL.BACKBONE.GCN_PER_QUERY_TOPK   # F3, set B
+        if self.per_query_topk and self.gcn_per_query_topk:
+            raise ValueError("PER_QUERY_TOPK (set A) and GCN_PER_QUERY_TOPK (set B) are two implementations of F3; enable one")
+        if learn_edge and self.gcn_per_query_topk:
+            raise ValueError("LEARN_EDGE is only implemented for the set-A path (PER_QUERY_TOPK / shared neighbours)")
         self.share_experts = nn.ModuleList([
             MoEBlock(num_heads, self.in_planes, self.prompt_len) for _ in range(self.num_experts_per_type)
         ])
@@ -748,8 +795,8 @@ class Vision_Transformer_ViSA(nn.Module):
         self.sky_router = Router(self.in_planes, self.num_experts_per_type, self.top_k)
         self.ground_router = Router(self.in_planes, self.num_experts_per_type, self.top_k)
 
-        self.share_gcn = GraphConvolution(self.in_planes, class_num=self.prompt_len)
-        self.view_gcn = GraphConvolution(self.in_planes, class_num=self.prompt_len)
+        self.share_gcn = GraphConvolution(self.in_planes, class_num=self.prompt_len, learn_edge=learn_edge)
+        self.view_gcn = GraphConvolution(self.in_planes, class_num=self.prompt_len, learn_edge=learn_edge)
         self.norm_share = nn.LayerNorm(self.in_planes)
         self.norm_view = nn.LayerNorm(self.in_planes)
         self.final_attn_token_to_image = OutAttenBlock(self.in_planes, num_heads)
@@ -811,10 +858,10 @@ class Vision_Transformer_ViSA(nn.Module):
             # ground_concat = torch.cat([share_output[ground_mask], ground_output], dim=1)
             moe_output[ground_mask] = ground_output
 
-        view_gcn = self.view_gcn if self.separate_view_gcn else self.share_gcn
+        view_gcn = self.view_gcn if (self.use_view_gcn or self.separate_view_gcn) else self.share_gcn  # F1
         k = self.gtop_k
         if self.gcn_per_query_topk:
-            # paper Eq. 8: each expert token Q_p picks its own top-k patches
+            # F3, set B: paper Eq. 8, each expert token Q_p picks its own top-k patches (dense-scatter GCN)
             with torch.no_grad():
                 local_feat_norm = F.normalize(local_feat.float(), dim=-1)                  # [B,N,D]
                 idx_share = torch.bmm(F.normalize(share_output.float(), dim=-1),
@@ -827,25 +874,34 @@ class Vision_Transformer_ViSA(nn.Module):
                 view_gcn.forward_query_idx(moe_output, local_feat, idx_view, self.gcn_grad)) + moe_output
         else:
             local_feat_norm = F.normalize(local_feat, dim=-1)  # [B, N_local, D]
-            inv_feat_norm = F.normalize(inv_features, dim=-1)  # [B, 1, D]
-            view_feat_norm = F.normalize(view_features, dim=-1)  # [B, 1, D]
-            sim_share = torch.matmul(inv_feat_norm, local_feat_norm.transpose(1, 2)).squeeze(1)
-            sim_view = torch.matmul(view_feat_norm, local_feat_norm.transpose(1, 2)).squeeze(1)
-            topk_share = sim_share.topk(k, dim=-1).indices  # [B, k]
-            topk_view = sim_view.topk(k, dim=-1).indices  # [B, k]
+            if self.per_query_topk:
+                # F3, set A: paper Eq. 8, every expert query selects its own top-k patches
+                def gather_per_query(queries):
+                    sim = torch.matmul(F.normalize(queries, dim=-1), local_feat_norm.transpose(1, 2))  # [B, P, N]
+                    idx = sim.topk(k, dim=-1).indices  # [B, P, k]
+                    src = local_feat.unsqueeze(1).expand(-1, queries.size(1), -1, -1)  # [B, P, N, D] (view)
+                    return torch.gather(src, 2, idx.unsqueeze(-1).expand(-1, -1, -1, local_feat.size(-1)))  # [B, P, k, D]
+                node_cluster_local_share = gather_per_query(share_output)
+                node_cluster_local_view = gather_per_query(moe_output)
+            else:
+                inv_feat_norm = F.normalize(inv_features, dim=-1)  # [B, 1, D]
+                view_feat_norm = F.normalize(view_features, dim=-1)  # [B, 1, D]
+                sim_share = torch.matmul(inv_feat_norm, local_feat_norm.transpose(1, 2)).squeeze(1)
+                sim_view = torch.matmul(view_feat_norm, local_feat_norm.transpose(1, 2)).squeeze(1)
+                topk_share = sim_share.topk(k, dim=-1).indices  # [B, k]
+                topk_view = sim_view.topk(k, dim=-1).indices  # [B, k]
 
-            # neighbours are shared by all prompt tokens of a sample -> keep them as [B, k, D]
-            # (the original repeated them to [B, prompt_len, k, D] and built a (k+1)x(k+1) graph per
-            # prompt, although only the query row of the graph is ever used; see forward_query)
-            node_cluster_local_share = torch.gather(
-                local_feat, 1, topk_share.unsqueeze(-1).expand(-1, -1, local_feat.size(-1))
-            )  # [B, k, D]
-            node_cluster_local_view = torch.gather(
-                local_feat, 1, topk_view.unsqueeze(-1).expand(-1, -1, local_feat.size(-1))
-            )  # [B, k, D]
+                # neighbours are shared by all prompt tokens of a sample -> keep them as [B, k, D]
+                # (the original repeated them to [B, prompt_len, k, D] and built a (k+1)x(k+1) graph per
+                # prompt, although only the query row of the graph is ever used; see forward_query)
+                node_cluster_local_share = torch.gather(
+                    local_feat, 1, topk_share.unsqueeze(-1).expand(-1, -1, local_feat.size(-1))
+                )  # [B, k, D]
+                node_cluster_local_view = torch.gather(
+                    local_feat, 1, topk_view.unsqueeze(-1).expand(-1, -1, local_feat.size(-1))
+                )  # [B, k, D]
 
-            # NOTE: the released code uses share_gcn for both branches (view_gcn unused) unless
-            # MODEL.BACKBONE.SEPARATE_VIEW_GCN is set
+            # the released code uses share_gcn for both branches (view_gcn unused); F1 fixes it
             graph_o_share = self.norm_share(
                 self.share_gcn.forward_query(share_output, node_cluster_local_share, self.gcn_grad)) + share_output
             graph_o_view = self.norm_view(

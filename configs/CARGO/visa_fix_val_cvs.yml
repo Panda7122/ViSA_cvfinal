@@ -1,0 +1,7 @@
+_BASE_: visa_fix_val.yml
+
+# improvement 1: each identity contributes 2 aerial + 2 ground images per batch
+DATALOADER:
+  SAMPLER_TRAIN: RandomIdentityModalitySampler
+
+OUTPUT_DIR: logs/CARGO/ViSA_fix_val_cvs

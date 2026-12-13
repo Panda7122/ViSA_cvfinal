@@ -1,0 +1,8 @@
+_BASE_: visa_fix.yml
+
+# method A: ViSA + DLFM fixes + learnable GCN edges
+MODEL:
+  BACKBONE:
+    LEARN_EDGE: True
+
+OUTPUT_DIR: logs/CARGO/ViSA_fix_edge
